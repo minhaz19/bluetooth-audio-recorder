@@ -1,14 +1,14 @@
 # BT Audio Recorder
 
-A React Native Expo app (Android only) that records audio when you press the play/pause button on **any** generic Bluetooth headset or earbuds (AVRCP media button). Works in all app states: foreground, backgrounded/screen-off, and fully killed.
+A React Native Expo app (Android only) that records audio when you press the play/pause (or middle) button on **any** generic Bluetooth headset or earbuds (AVRCP media button). Works in all app states: foreground, backgrounded/screen-off, and fully killed.
 
 ## Tech Stack
 
 - **Expo SDK 57** (bare workflow, custom dev client)
 - **TypeScript**
-- **expo-audio** for playback
+- **Native MediaPlayer** (Kotlin) for playback — directly inside native module to prevent competing `MediaSession` instances
 - **Native MediaRecorder** (Kotlin) for recording — runs in foreground service, works even when JS is not running
-- **Custom Expo Module** (`modules/media-button-module`) wrapping MediaSessionCompat + foreground service + manifest BroadcastReceiver
+- **Custom Expo Module** (`modules/media-button-module`) wrapping `MediaSessionCompat` + foreground service + manifest `BroadcastReceiver` + native playback
 
 ## How It Works
 
@@ -22,18 +22,27 @@ The app uses Android's `MediaSessionCompat` API to intercept AVRCP media button 
 | **Backgrounded** (screen off/locked) | Same foreground service keeps running, MediaSession stays active |
 | **Killed** (swiped from recents) | Manifest-registered `BroadcastReceiver` receives `ACTION_MEDIA_BUTTON`, starts foreground service |
 
-### Recording Engine
+### Multi-Headset Button Support
 
-Recording uses Android's native `MediaRecorder` API running inside the foreground service — **not** `expo-audio`. This is critical because when the app is killed (State 3), the JS runtime is not available. The native service handles recording independently.
+Different Bluetooth devices (such as Realme Buds Wireless 3, TWS earbuds, neckbands) send different key codes on middle button click:
+- `KEYCODE_HEADSETHOOK` (79)
+- `KEYCODE_MEDIA_PLAY_PAUSE` (85)
+- `KEYCODE_MEDIA_PLAY` (126)
+- `KEYCODE_MEDIA_PAUSE` (127)
 
-The JS layer (React Native) receives events from the native module to reflect recording state in the UI.
+The custom service explicitly intercepts raw `KeyEvent.ACTION_DOWN` events for all these key codes to ensure reliable toggle triggers across all headset brands.
+
+### Recording Engine & Native Playback
+
+- **Recording**: Uses Android's native `MediaRecorder` API running inside the foreground service. When the app is killed, the JS runtime is not available, but native service handles recording independently.
+- **Playback**: Uses native `MediaPlayer` inside `MediaButtonModule` instead of external media libraries (like `expo-audio`). External media player libraries initialize Media3 `MediaSession` objects that permanently steal AVRCP button routing. Using lightweight native `MediaPlayer` ensures audio playback works cleanly without losing hardware button recording triggers.
 
 ## Getting Started
 
 ### Prerequisites
 
 - Node.js 18+
-- Android SDK (API 35)
+- Android SDK (API 36 compile SDK)
 - A physical Android device with Bluetooth (emulators don't support BT AVRCP)
 
 ### Install & Run
@@ -59,6 +68,8 @@ npx expo run:android
 | `FOREGROUND_SERVICE` | Keep service running | 28+ |
 | `FOREGROUND_SERVICE_MICROPHONE` | Mic from foreground service | 34+ |
 | `BLUETOOTH_CONNECT` | BT device interaction | 31+ |
+| `RECEIVE_BOOT_COMPLETED` | Service auto-restart | 26+ |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Battery optimization prompt | 23+ |
 
 ## ⚠️ Known Limitations
 
@@ -96,18 +107,18 @@ These steps are **best-effort per OEM** and not guaranteed to work on all device
 ├── modules/
 │   └── media-button-module/
 │       ├── expo-module.config.json # Module registration
-│       ├── index.ts               # TypeScript interface
+│       ├── index.ts               # TypeScript interface & playback bindings
 │       └── android/
 │           ├── build.gradle       # Dependencies (androidx.media)
 │           └── src/main/
 │               ├── AndroidManifest.xml
 │               └── java/expo/modules/mediabutton/
-│                   ├── MediaButtonModule.kt   # Expo module definition
-│                   ├── MediaButtonService.kt  # Foreground service + MediaSession
+│                   ├── MediaButtonModule.kt   # Expo module definition + MediaPlayer
+│                   ├── MediaButtonService.kt  # Foreground service + MediaSessionCompat
 │                   ├── MediaButtonReceiver.kt # Manifest broadcast receiver
 │                   └── RecordingStorage.kt    # File + metadata management
 ├── plugins/
-│   └── withMediaButton.js         # Config plugin for manifest entries
+│   └── withMediaButton.js         # Config plugin for manifest entries & service overrides
 └── app.json                       # Expo config
 ```
 
